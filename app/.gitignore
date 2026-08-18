@@ -22,3 +22,7 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+echo "app/.env" >> .gitignore
+echo "app/dist.zip" >> .gitignore
+echo "node_modules/" >> .gitignore
