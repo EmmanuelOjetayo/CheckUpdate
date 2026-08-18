@@ -1,0 +1,27 @@
+{
+  "short_name": "Check Update",
+  "name": "Check Update",
+  "icons": [
+    {
+      "src": "vite.",
+      "sizes": "64x64 32x32 24x24 16x16",
+      "type": "image/jpg"
+    },
+    {
+      "src": "logo.jpg",
+      "type": "image/jpg",
+      "sizes": "192x192",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "logo.jpg",
+      "type": "image/jpg",
+      "sizes": "512x512",
+      "purpose": "any"
+    }
+  ],
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#722F37",
+  "background_color": "#ffffff"
+}
