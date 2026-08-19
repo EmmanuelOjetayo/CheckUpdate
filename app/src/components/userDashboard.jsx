@@ -19,6 +19,19 @@ const getLimits = (isMobile) => ({
   // finalFeed gets whatever remains after the four sections above consume their quota
 });
 
+// ── Sponsored banner slot arrangement ────────────────────────────────────────
+// position is stored on each banner doc: 0 = Top, 1 = Middle, 2 = Bottom
+// 1 banner  -> takes the top (only) slot, regardless of its stored position
+// 2 banners -> lower position -> top slot, higher position -> bottom slot
+// 3 banners -> position 0 -> top, 1 -> middle, 2 -> bottom
+function arrangeBanners(list) {
+  const sorted = [...list].sort((a, b) => a.position - b.position);
+  if (sorted.length === 0) return { top: null, middle: null, bottom: null };
+  if (sorted.length === 1) return { top: sorted[0], middle: null, bottom: null };
+  if (sorted.length === 2) return { top: sorted[0], middle: null, bottom: sorted[1] };
+  return { top: sorted[0], middle: sorted[1], bottom: sorted[2] };
+}
+
 export default function UserDashboard() {
   // ── Viewport detection ───────────────────────────────────────────────────────
   const [isMobile, setIsMobile] = useState(() => window.innerWidth < 1024);
@@ -45,6 +58,9 @@ export default function UserDashboard() {
     localStorage.theme === 'dark' ||
     (!('theme' in localStorage) && window.matchMedia('(prefers-color-scheme: dark)').matches)
   );
+
+  // ── Sponsored banners ─────────────────────────────────────────────────────────
+  const [banners, setBanners] = useState([]);
 
   const navigate = useNavigate();
 
@@ -94,6 +110,9 @@ export default function UserDashboard() {
   // This is whatever is left after the four sections above consumed their quota,
   // making the page total reach ITEMS_PER_PAGE (30 mobile / 50 desktop)
   const finalFeed = sortedPosts.filter(p => !usedIds.has(p.$id));
+
+  // ── Sponsored banner slots for this render ───────────────────────────────────
+  const { top: topBanner, middle: middleBanner, bottom: bottomBanner } = arrangeBanners(banners);
 
   // ── Utilities ────────────────────────────────────────────────────────────────
   const formatTimeAgo = (dateString) => {
@@ -154,6 +173,37 @@ export default function UserDashboard() {
     setBreakingPage(0);
   }, [activeCategory]);
 
+  // Fetch sponsored banners once. Independent of post pagination/category —
+  // these are ad slots, not content, so they don't need to refresh per page.
+  useEffect(() => {
+    const fetchBanners = async () => {
+      try {
+        const res = await databases.listDocuments(
+          import.meta.env.VITE_APPWRITE_DATABASE_ID,
+          import.meta.env.VITE_APPWRITE_BANNERS,
+          [
+            Query.equal('active', true),
+            Query.orderAsc('position'),
+            Query.limit(3),
+          ]
+        );
+        // Belt-and-braces client-side expiry filter: a banner may still be
+        // flagged active=true in the DB if no admin has visited the Banners
+        // tab since it expired (that's what actually flips the flag and
+        // cleans up storage). We never filter it out silently — we just make
+        // sure the public site never shows an expired ad.
+        const now = new Date();
+        const validBanners = res.documents.filter(
+          (b) => !b.expiresAt || new Date(b.expiresAt) > now
+        );
+        setBanners(validBanners);
+      } catch (err) {
+        console.error("Banner fetch error:", err);
+      }
+    };
+    fetchBanners();
+  }, []);
+
   useEffect(() => {
     try {
       (window.adsbygoogle = window.adsbygoogle || []).push({
@@ -192,6 +242,79 @@ export default function UserDashboard() {
       <span>{formatTimeAgo(date)}</span>
     </div>
   );
+
+  // Sponsored banner card — pulls imageUrl/clickUrl/ctaText straight from the
+  // Banner collection document. Clicking the image OR the CTA pill opens
+  // clickUrl in a new tab; nothing here is hardcoded per-advertiser.
+const SponsoredBanner = ({ banner, size = 'normal', darkMode = false }) => {
+  if (!banner || !banner.imageUrl) return null;
+
+  const stageHeight =
+    size === 'large'
+      ? 'h-[130px] sm:h-[170px] md:h-[210px] lg:h-[240px]'
+      : 'h-[100px] sm:h-[125px] md:h-[150px] lg:h-[170px]';
+
+  return (
+    <div className="max-w-7xl mx-auto px-4 my-8">
+      <div
+        className={`relative rounded-2xl overflow-hidden border shadow-sm hover:shadow-lg transition-shadow duration-300 ${
+          darkMode ? 'border-zinc-800 bg-zinc-900' : 'border-gray-100 bg-white'
+        }`}
+      >
+        <span className="absolute top-3 left-3 z-20 bg-black/70 backdrop-blur-sm text-white text-[9px] font-black uppercase tracking-widest px-2.5 py-1 rounded-full">
+          Sponsored
+        </span>
+
+        <a
+          href={banner.clickUrl}
+          target="_blank"
+          rel="noopener noreferrer sponsored"
+          className="block w-full group"
+        >
+          {/* Image stage — blurred backdrop fills the frame, the real image
+              sits on top with object-contain so nothing is ever cut off,
+              no matter the source aspect ratio or screen width. */}
+          <div className={`relative w-full ${stageHeight} overflow-hidden ${darkMode ? 'bg-zinc-950' : 'bg-gray-50'}`}>
+            <img
+              src={banner.imageUrl}
+              alt=""
+              aria-hidden="true"
+              className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-40"
+            />
+            <img
+              src={banner.imageUrl}
+              alt={banner.title || 'Advertisement'}
+              className="relative w-full h-full object-contain group-hover:scale-[1.02] transition-transform duration-500"
+            />
+          </div>
+
+          {/* Caption bar — this is where banner.title actually gets used,
+              separated from the image so the CTA never sits awkwardly over it */}
+          {(banner.title || banner.ctaText) && (
+            <div
+              className={`flex items-center justify-between gap-3 px-4 py-3 border-t ${
+                darkMode ? 'bg-zinc-900 border-zinc-800' : 'bg-white border-gray-100'
+              }`}
+            >
+              {banner.title ? (
+                <p className={`text-[11px] md:text-[13px] font-bold truncate ${darkMode ? 'text-white' : 'text-gray-900'}`}>
+                  {banner.title}
+                </p>
+              ) : (
+                <span />
+              )}
+              {banner.ctaText && (
+                <span className="flex-shrink-0 bg-red-600 text-white text-[9px] md:text-[10px] font-black uppercase tracking-widest px-4 py-2 rounded-full shadow-sm group-hover:bg-black transition-colors">
+                  {banner.ctaText}
+                </span>
+              )}
+            </div>
+          )}
+        </a>
+      </div>
+    </div>
+  );
+};
 
   // Mobile flat cards — strictly sequential, no column splitting
   const MobileHero = ({ post }) => (
@@ -426,6 +549,11 @@ export default function UserDashboard() {
       {/* ══════════ MAIN ══════════ */}
       <main className={`w-full min-h-screen transition-colors duration-500 font-sans ${darkMode ? "bg-zinc-950 text-white" : "bg-white text-gray-900"}`}>
         <div className="max-w-[1440px] mx-auto border-x border-gray-200 dark:border-zinc-800">
+
+          {/* ════════════════════════════════════════
+              TOP SPONSORED BANNER — slot 0
+          ════════════════════════════════════════ */}
+          <SponsoredBanner banner={topBanner} size="large" />
 
           {/* ════════════════════════════════════════
               BREAKING NEWS
@@ -761,7 +889,10 @@ export default function UserDashboard() {
             </section>
           )}
 
-    
+          {/* ════════════════════════════════════════
+              MIDDLE SPONSORED BANNER — slot 1 (in-feed)
+          ════════════════════════════════════════ */}
+          <SponsoredBanner banner={middleBanner} size="normal" />
 
           {/* ════════════════════════════════════════
               MORE NEWS  (max FEATURED_LIMIT)
@@ -982,6 +1113,11 @@ export default function UserDashboard() {
               </div>
             </section>
           )}
+
+          {/* ════════════════════════════════════════
+              BOTTOM SPONSORED BANNER — slot 2
+          ════════════════════════════════════════ */}
+          <SponsoredBanner banner={bottomBanner} size="large" />
 
           {/* ════════════════════════════════════════
               SINGLE PAGINATION — below Latest Stories

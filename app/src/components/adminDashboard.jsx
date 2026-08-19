@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { 
-  LayoutDashboard, FilePlus, Newspaper, Image as ImageIcon, 
+  LayoutDashboard, FilePlus, Newspaper, Image as ImageIcon, Megaphone,
   Send, Eye, EyeOff,Trash2, ExternalLink, RefreshCw, Menu, X, ChevronRight, BarChart3, CheckCircle
 } from 'lucide-react';
 import ReactQuill, { Quill } from 'react-quill-new';
@@ -17,6 +17,11 @@ import Swal from 'sweetalert2';
 const DATABASE_ID = import.meta.env.VITE_APPWRITE_DATABASE_ID;
 const COLLECTION_ID = import.meta.env.VITE_APPWRITE_NEWS;
 const BUCKET_ID = import.meta.env.VITE_APPWRITE_IMAGES;
+const BANNER_COLLECTION_ID = import.meta.env.VITE_APPWRITE_BANNERS;
+
+// Slot 0 = Top, 1 = Middle, 2 = Bottom — mirrors arrangeBanners() in UserDashboard.jsx
+const POSITION_LABELS = ['Top', 'Middle', 'Bottom'];
+const MAX_BANNERS = 3;
 
 export default function AdminDashboard() {
   const [user, setUser] = useState(null);
@@ -29,6 +34,16 @@ const [showPassword, setShowPassword] = useState(false);
   const [posts, setPosts] = useState([]);
   const [editId, setEditId] = useState(null);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+
+  // ── Sponsored banner state ────────────────────────────────────────────────────
+  const [banners, setBanners] = useState([]);
+  const [bannerLoading, setBannerLoading] = useState(false);
+  const [editBannerId, setEditBannerId] = useState(null);
+  const [bannerForm, setBannerForm] = useState({
+    title: '', clickUrl: '', ctaText: '', position: 0, expiresAt: '',
+    imageFile: null, imageUrl: null, imageFileId: null, active: true
+  });
+
   // 1. Registering the 'Marquee' for scrolling text
 const Inline = Quill.import('blots/inline');
 class MarqueeBlot extends Inline {}
@@ -274,6 +289,214 @@ const handleDelete = async (post) => {
     setFormData({ title: '', slug: '', summary: '', content: '', category: 'Politics', author: '', sponsored: false, imageFile: null, image: null });
   };
 
+  // ═══════════════════════════════════════════════════════════════════════════
+  // SPONSORED BANNER MANAGEMENT
+  // Collection: BANNER_COLLECTION_ID (env: VITE_APPWRITE_BANNERS)
+  // Fields: title, imageUrl, imageFileId, clickUrl, ctaText, position (0-2),
+  //         active (bool), expiresAt (datetime | null)
+  // Images live in the same BUCKET_ID as news cover images.
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  useEffect(() => {
+    if (activeTab === 'banners') fetchBanners();
+  }, [activeTab]);
+
+  const resetBannerForm = () => {
+    setEditBannerId(null);
+    setBannerForm({
+      title: '', clickUrl: '', ctaText: '', position: 0, expiresAt: '',
+      imageFile: null, imageUrl: null, imageFileId: null, active: true
+    });
+  };
+
+  const toDatetimeLocalValue = (iso) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  const getBannerStatus = (banner) => {
+    if (!banner.active) return { label: 'Inactive', color: 'gray' };
+    if (!banner.expiresAt) return { label: 'Active · No expiry', color: 'green' };
+    const diff = new Date(banner.expiresAt) - new Date();
+    if (diff <= 0) return { label: 'Expired', color: 'red' };
+    const days = Math.ceil(diff / (1000 * 60 * 60 * 24));
+    if (days <= 1) {
+      const hours = Math.max(1, Math.ceil(diff / (1000 * 60 * 60)));
+      return { label: `Active · Expires in ${hours}h`, color: 'amber' };
+    }
+    return { label: `Active · Expires in ${days}d`, color: 'green' };
+  };
+
+  // Lazy "cron": every time the admin opens the Banners tab, any banner whose
+  // expiresAt has passed gets flipped to active=false AND its image is
+  // deleted from storage. This runs client-side on admin visits — for
+  // guaranteed real-time deactivation regardless of admin logins, pair this
+  // with an Appwrite Function on a scheduled trigger that runs the same logic.
+  const deactivateExpiredBanners = async (docs) => {
+    const now = new Date();
+    const updated = [];
+    for (const doc of docs) {
+      if (doc.active && doc.expiresAt && new Date(doc.expiresAt) <= now) {
+        try {
+          if (doc.imageFileId) {
+            try { await storage.deleteFile(BUCKET_ID, doc.imageFileId); }
+            catch (e) { console.warn('Banner image already removed from storage'); }
+          }
+          await databases.updateDocument(DATABASE_ID, BANNER_COLLECTION_ID, doc.$id, {
+            active: false, imageUrl: null, imageFileId: null
+          });
+          updated.push({ ...doc, active: false, imageUrl: null, imageFileId: null });
+        } catch (e) {
+          console.error('Failed to auto-deactivate banner', e);
+          updated.push(doc);
+        }
+      } else {
+        updated.push(doc);
+      }
+    }
+    setBanners(updated);
+  };
+
+  const fetchBanners = async () => {
+    try {
+      const res = await databases.listDocuments(DATABASE_ID, BANNER_COLLECTION_ID, [Query.orderAsc('position')]);
+      await deactivateExpiredBanners(res.documents);
+    } catch (err) { console.error('Banner fetch error:', err); }
+  };
+
+  const handleBannerEdit = (banner) => {
+    setEditBannerId(banner.$id);
+    setBannerForm({
+      title: banner.title || '',
+      clickUrl: banner.clickUrl || '',
+      ctaText: banner.ctaText || '',
+      position: banner.position,
+      expiresAt: toDatetimeLocalValue(banner.expiresAt),
+      imageFile: null,
+      imageUrl: banner.imageUrl || null,
+      imageFileId: banner.imageFileId || null,
+      active: banner.active,
+    });
+  };
+
+  const handleBannerDelete = async (banner) => {
+    const result = await Swal.fire({
+      title: 'Remove Banner?',
+      text: `"${banner.title || 'This banner'}" will be permanently removed and its slot freed up.`,
+      icon: 'warning',
+      showCancelButton: true,
+      confirmButtonColor: '#C83232',
+      cancelButtonColor: '#f3f4f6',
+      confirmButtonText: 'Yes, remove it!',
+      cancelButtonText: 'Cancel',
+      customClass: {
+        popup: 'rounded-[32px]',
+        confirmButton: 'rounded-xl px-6 py-3 font-bold',
+        cancelButton: 'rounded-xl px-6 py-3 font-bold text-gray-500'
+      }
+    });
+    if (!result.isConfirmed) return;
+
+    try {
+      if (banner.imageFileId) {
+        try { await storage.deleteFile(BUCKET_ID, banner.imageFileId); }
+        catch (e) { console.warn('Banner image already gone from storage'); }
+      }
+      await databases.deleteDocument(DATABASE_ID, BANNER_COLLECTION_ID, banner.$id);
+      setBanners(prev => prev.filter(b => b.$id !== banner.$id));
+      Swal.fire({
+        icon: 'success', title: 'Removed', timer: 1500, showConfirmButton: false,
+        customClass: { popup: 'rounded-[24px]' }
+      });
+    } catch (err) {
+      Swal.fire({ icon: 'error', title: 'Oops...', text: err.message, confirmButtonColor: '#C83232' });
+    }
+  };
+
+  const handleBannerSubmit = async (e) => {
+    e.preventDefault();
+    if (bannerLoading) return;
+
+    // Enforce max 3 banner slots total
+    if (!editBannerId && banners.length >= MAX_BANNERS) {
+      Swal.fire({
+        icon: 'warning', title: 'Limit Reached',
+        text: `Only ${MAX_BANNERS} sponsored banner slots are available. Delete an existing banner to add a new one.`,
+        confirmButtonColor: '#C83232', customClass: { popup: 'rounded-[24px]' }
+      });
+      return;
+    }
+
+    // Enforce one active banner per position
+    const positionTaken = banners.find(
+      (b) => b.position === Number(bannerForm.position) && b.active && b.$id !== editBannerId
+    );
+    if (positionTaken) {
+      Swal.fire({
+        icon: 'warning', title: 'Slot Occupied',
+        text: `The ${POSITION_LABELS[bannerForm.position]} slot is already used by "${positionTaken.title || 'another banner'}". Edit that banner or choose a different slot.`,
+        confirmButtonColor: '#C83232', customClass: { popup: 'rounded-[24px]' }
+      });
+      return;
+    }
+
+    if (!bannerForm.imageFile && !bannerForm.imageUrl) {
+      Swal.fire({
+        icon: 'warning', title: 'Image Required', text: 'Please upload a banner image.',
+        confirmButtonColor: '#C83232', customClass: { popup: 'rounded-[24px]' }
+      });
+      return;
+    }
+
+    setBannerLoading(true);
+    try {
+      let finalImageUrl = bannerForm.imageUrl;
+      let finalImageFileId = bannerForm.imageFileId;
+
+      if (bannerForm.imageFile) {
+        // Replacing an existing image — clean up the old file first
+        if (finalImageFileId) {
+          try { await storage.deleteFile(BUCKET_ID, finalImageFileId); } catch (e) {}
+        }
+        const uploaded = await storage.createFile(BUCKET_ID, ID.unique(), bannerForm.imageFile);
+        const result = storage.getFileView(BUCKET_ID, uploaded.$id);
+        finalImageUrl = result?.href || result
+          || `https://cloud.appwrite.io/v1/storage/buckets/${BUCKET_ID}/files/${uploaded.$id}/view?project=${import.meta.env.VITE_APPWRITE_PROJECT_ID}`;
+        finalImageFileId = uploaded.$id;
+      }
+
+      const payload = {
+        title: bannerForm.title,
+        clickUrl: bannerForm.clickUrl,
+        ctaText: bannerForm.ctaText,
+        position: Number(bannerForm.position),
+        expiresAt: bannerForm.expiresAt ? new Date(bannerForm.expiresAt).toISOString() : null,
+        active: true,
+        imageUrl: finalImageUrl,
+        imageFileId: finalImageFileId,
+      };
+
+      if (editBannerId) {
+        await databases.updateDocument(DATABASE_ID, BANNER_COLLECTION_ID, editBannerId, payload);
+      } else {
+        await databases.createDocument(DATABASE_ID, BANNER_COLLECTION_ID, ID.unique(), payload);
+      }
+
+      Swal.fire({
+        icon: 'success', title: 'Saved', timer: 1500, showConfirmButton: false,
+        customClass: { popup: 'rounded-[24px]' }
+      });
+      resetBannerForm();
+      fetchBanners();
+    } catch (err) {
+      Swal.fire({ icon: 'error', title: 'Error', text: err.message, confirmButtonColor: '#C83232' });
+    } finally {
+      setBannerLoading(false);
+    }
+  };
+
   // QUILL MODULES (Ensures image handling is enabled)
   const quillModules = {
     toolbar: [
@@ -413,11 +636,12 @@ const handleLogin = async (e) => {
       {[
         { id: 'dashboard', icon: <LayoutDashboard size={18}/>, label: 'Overview' },
         { id: 'create', icon: <FilePlus size={18}/>, label: 'Write News' },
-        { id: 'posts', icon: <Newspaper size={18}/>, label: 'Archive' }
+        { id: 'posts', icon: <Newspaper size={18}/>, label: 'Archive' },
+        { id: 'banners', icon: <Megaphone size={18}/>, label: 'Ad Banners' }
       ].map((item) => (
         <button 
           key={item.id}
-          onClick={() => { if(item.id === 'create') resetForm(); setActiveTab(item.id); setIsMobileMenuOpen(false)}} 
+          onClick={() => { if(item.id === 'create') resetForm(); if(item.id === 'banners') resetBannerForm(); setActiveTab(item.id); setIsMobileMenuOpen(false)}} 
           className={`w-full flex items-center justify-between px-5 py-3.5 rounded-xl font-bold transition-all text-sm ${activeTab === item.id ? 'bg-[#FEECEC] text-[#C83232]' : 'text-gray-500 hover:bg-gray-50'}`}
         >
           <div className="flex items-center gap-3">{item.icon} {item.label}</div>
@@ -747,6 +971,185 @@ const handleLogin = async (e) => {
     </div>
   </div>
 )}
+
+        {/* ═══════════════════════════════════════════════════════════════
+            AD BANNERS — sponsored slot management (max 3, one per position)
+        ═══════════════════════════════════════════════════════════════ */}
+        {activeTab === 'banners' && (
+          <div className="max-w-5xl mx-auto space-y-10 animate-in fade-in duration-500 pb-20">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-2xl font-black tracking-tight uppercase italic">Sponsored Banners</h2>
+                <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mt-1">
+                  {banners.length}/{MAX_BANNERS} Slots Used · Auto-checked for expiry on load
+                </p>
+              </div>
+            </div>
+
+            {/* FORM */}
+            <form onSubmit={handleBannerSubmit} className="bg-white rounded-[35px] border border-gray-100 shadow-sm p-6 md:p-8 space-y-6">
+              <div className="flex items-center gap-4">
+                <div className="h-px flex-1 bg-gray-100"></div>
+                <span className="text-[10px] font-black text-gray-400 uppercase tracking-widest">
+                  {editBannerId ? 'Editing Banner' : 'New Banner'}
+                </span>
+                <div className="h-px flex-1 bg-gray-100"></div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <input
+                  value={bannerForm.title}
+                  onChange={(e) => setBannerForm({ ...bannerForm, title: e.target.value })}
+                  placeholder="Internal label (e.g. GTBank Q3 Promo)"
+                  className="bg-gray-50 border border-gray-100 p-4 rounded-2xl outline-none focus:border-red-600 focus:ring-4 focus:ring-red-50 transition-all font-medium"
+                />
+                <input
+                  required
+                  type="url"
+                  value={bannerForm.clickUrl}
+                  onChange={(e) => setBannerForm({ ...bannerForm, clickUrl: e.target.value })}
+                  placeholder="https://advertiser-website.com"
+                  className="bg-gray-50 border border-gray-100 p-4 rounded-2xl outline-none focus:border-red-600 focus:ring-4 focus:ring-red-50 transition-all font-medium"
+                />
+                <input
+                  value={bannerForm.ctaText}
+                  onChange={(e) => setBannerForm({ ...bannerForm, ctaText: e.target.value })}
+                  placeholder='Call to action (e.g. "Apply Now", "Visit Website")'
+                  className="bg-gray-50 border border-gray-100 p-4 rounded-2xl outline-none focus:border-red-600 focus:ring-4 focus:ring-red-50 transition-all font-medium"
+                />
+                <div>
+                  <input
+                    type="datetime-local"
+                    value={bannerForm.expiresAt}
+                    onChange={(e) => setBannerForm({ ...bannerForm, expiresAt: e.target.value })}
+                    className="w-full bg-gray-50 border border-gray-100 p-4 rounded-2xl outline-none focus:border-red-600 focus:ring-4 focus:ring-red-50 transition-all font-medium"
+                  />
+                  <p className="text-[9px] font-bold text-gray-400 uppercase tracking-widest mt-1.5 ml-2">Leave blank for no expiry</p>
+                </div>
+              </div>
+
+              {/* POSITION PICKER */}
+              <div>
+                <label className="text-[10px] font-black uppercase tracking-widest text-gray-400 ml-2 mb-2 block">
+                  Slot Position
+                </label>
+                <div className="grid grid-cols-3 gap-3">
+                  {POSITION_LABELS.map((label, idx) => {
+                    const takenBy = banners.find(b => b.position === idx && b.active && b.$id !== editBannerId);
+                    const disabled = !!takenBy;
+                    const selected = Number(bannerForm.position) === idx;
+                    return (
+                      <button
+                        type="button"
+                        key={idx}
+                        disabled={disabled}
+                        onClick={() => setBannerForm({ ...bannerForm, position: idx })}
+                        className={`p-4 rounded-2xl border-2 text-left transition-all ${
+                          selected
+                            ? 'border-red-600 bg-red-50'
+                            : disabled
+                              ? 'border-gray-100 bg-gray-50 opacity-50 cursor-not-allowed'
+                              : 'border-gray-100 hover:border-red-200'
+                        }`}
+                      >
+                        <p className="text-xs font-black uppercase">{label}</p>
+                        <p className="text-[9px] font-bold text-gray-400 mt-1 uppercase tracking-wider">
+                          {disabled ? `Taken · ${takenBy.title || 'Untitled'}` : 'Available'}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* IMAGE UPLOAD */}
+              <div className="group border-2 border-dashed border-gray-200 rounded-[32px] p-8 text-center relative hover:border-red-300 hover:bg-red-50/20 transition-all cursor-pointer">
+                {(bannerForm.imageFile || bannerForm.imageUrl) ? (
+                  <img
+                    src={bannerForm.imageFile ? URL.createObjectURL(bannerForm.imageFile) : bannerForm.imageUrl}
+                    className="h-32 mx-auto rounded-2xl object-cover shadow-lg"
+                    alt="Banner preview"
+                  />
+                ) : (
+                  <div className="py-4">
+                    <ImageIcon size={24} className="text-gray-300 mx-auto mb-2" />
+                    <p className="text-[10px] font-black uppercase tracking-widest text-gray-400">Banner Image (Recommended 1200×300)</p>
+                  </div>
+                )}
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => setBannerForm({ ...bannerForm, imageFile: e.target.files[0] })}
+                  className="absolute inset-0 opacity-0 cursor-pointer"
+                />
+              </div>
+
+              <div className="flex gap-3">
+                <button
+                  type="submit"
+                  disabled={bannerLoading}
+                  className="flex-1 bg-[#C83232] text-white py-4 rounded-2xl font-black uppercase tracking-[0.2em] text-[11px] flex items-center justify-center gap-2 active:scale-95 transition-all disabled:opacity-50"
+                >
+                  {bannerLoading ? <RefreshCw className="animate-spin" size={16}/> : <CheckCircle size={16}/>}
+                  {editBannerId ? 'Update Banner' : 'Publish Banner'}
+                </button>
+                {editBannerId && (
+                  <button
+                    type="button"
+                    onClick={resetBannerForm}
+                    className="px-6 py-4 rounded-2xl font-black uppercase tracking-[0.2em] text-[11px] bg-gray-100 text-gray-500"
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
+            </form>
+
+            {/* LIST */}
+            <div className="space-y-4">
+              {banners.length === 0 && (
+                <p className="text-center text-sm text-gray-400 font-medium py-10">No sponsored banners yet.</p>
+              )}
+              {banners.map((banner) => {
+                const status = getBannerStatus(banner);
+                return (
+                  <div key={banner.$id} className="bg-white rounded-[28px] border border-gray-100 shadow-sm p-5 flex flex-col sm:flex-row gap-4 items-center">
+                    {banner.imageUrl ? (
+                      <img src={banner.imageUrl} className="w-full sm:w-40 h-24 rounded-2xl object-cover" alt="" />
+                    ) : (
+                      <div className="w-full sm:w-40 h-24 rounded-2xl bg-gray-50 flex items-center justify-center text-gray-200">
+                        <ImageIcon size={24}/>
+                      </div>
+                    )}
+                    <div className="flex-1 w-full">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-[9px] font-black bg-gray-100 px-2.5 py-1 rounded-md uppercase tracking-wider text-gray-500">
+                          {POSITION_LABELS[banner.position] ?? 'Unassigned'} Slot
+                        </span>
+                        <span className={`text-[9px] font-black px-2.5 py-1 rounded-md uppercase tracking-wider ${
+                          status.color === 'green' ? 'bg-green-100 text-green-600'
+                            : status.color === 'red' ? 'bg-red-100 text-red-600'
+                            : status.color === 'amber' ? 'bg-amber-100 text-amber-600'
+                            : 'bg-gray-100 text-gray-500'
+                        }`}>
+                          {status.label}
+                        </span>
+                      </div>
+                      <p className="font-bold text-gray-900 mt-2">{banner.title || 'Untitled Banner'}</p>
+                      <a href={banner.clickUrl} target="_blank" rel="noopener noreferrer" className="text-[11px] text-blue-500 font-medium break-all hover:underline">
+                        {banner.clickUrl}
+                      </a>
+                    </div>
+                    <div className="flex gap-2 self-start sm:self-center">
+                      <button onClick={() => handleBannerEdit(banner)} className="p-2.5 bg-blue-50 text-blue-600 rounded-xl hover:bg-blue-600 hover:text-white transition-all"><RefreshCw size={16}/></button>
+                      <button onClick={() => handleBannerDelete(banner)} className="p-2.5 bg-red-50 text-red-600 rounded-xl hover:bg-red-600 hover:text-white transition-all"><Trash2 size={16}/></button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </main>
     </div>
   );
