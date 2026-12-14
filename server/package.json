@@ -1,0 +1,23 @@
+{
+  "name": "checkupdate-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch server.js",
+    "start": "node server.js",
+    "test": "node --test",
+    "setup:appwrite": "node scripts/setupAppwriteAI.js"
+  },
+  "dependencies": {
+    "cheerio": "^1.0.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.2",
+    "groq-sdk": "^0.37.0",
+    "node-appwrite": "^32.5.0",
+    "node-cron": "^3.0.3",
+    "nodemailer": "^10.6.2",
+    "rss-parser": "^3.13.0"
+  }
+}
